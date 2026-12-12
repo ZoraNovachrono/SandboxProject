@@ -2,7 +2,12 @@
 
 Technical overview, gameplay loop, and architectural specifications for the Unreal Engine **Medieval Contract Builder** project.
 
-> **Inspirations:** *ARK / Valheim* (snapping & structural load physics), *Hydroneer* (resource purchasing & logistics), *PowerWash Simulator* (level-based contracts, restart flow & 3-star scoring), *Medieval Dynasty / Enshrouded* (medieval aesthetic & universe).
+> **Reference Docs:**
+> - Full Game Design Document (v2): [`docs/GDD.md`](docs/GDD.md)
+> - Architecture Decision Records & Multi-AI Handoff: [`docs/adr/README.md`](docs/adr/README.md)
+> - Shared AI Instructions (Antigravity / Claude / Gemini): [`AGENTS.md`](AGENTS.md)
+>
+> **Inspirations:** *ARK / Valheim* (snapping & structural load), *Hydroneer* (resource purchasing & logistics), *PowerWash Simulator* (contracts, restart & 3 stars), *Medieval Dynasty / Enshrouded* (medieval aesthetic & universe).
 
 ## 📋 Table of Contents
 
@@ -107,18 +112,19 @@ struct F_BuildItem {
     UTexture2D* Icon;
     TSubclassOf<BP_BuildBase> BuildingClass;
     UGeometryCollection* FracturedGeometry;
-    // Planned extensions:
+    // GDD v2 extensions:
     // TArray<S_InventorySlot> ResourceCost;
-    // float MaxLoadCapacity / StructuralWeight;
+    // int32 StabilityCost;
+    // int32 SupportPoints;        // proposed
+    // int32 AnchorStabilityPoints;
 };
 ```
 
 #### `F_MerchantTrade` / `DT_MerchantTrades`
 ```
 struct F_MerchantTrade {
-    FText Label;                      // Pack / offer display name (e.g., "Mason Pack", "Wood x2")
-    int32 Price;                      // Cost in Gold
-    TArray<S_InventorySlot> Items;    // 1 to N resource rewards (allows single x2 offers & mixed bundles)
+    FText Label;                      // Pack / offer display name (e.g., "Pack maçon", "Lot de bois")
+    TArray<S_InventorySlot> Items;    // Price is calculated dynamically from Data_Inventory.UnitPrice
 };
 ```
 
@@ -126,50 +132,51 @@ struct F_MerchantTrade {
 
 ## 4. Merchant, Economy & Reroll System
 
-* **Gold Currency:** Player Gold is tracked centrally (e.g., on `BP_FirstPersonCharacter`) and displayed in a top corner of both `WBP_InventoryGrid` and `WBP_Shop`.
-* **3-Slot Pack Offers:** `WBP_Shop` presents **3 offers** drawn from `DT_MerchantTrades` on the right side of the screen. Offers can contain a single boosted resource (`Wood x2`) or combined resource packs (`Wood + Stone`, `Stone + Iron`) to encourage cross-purchase planning.
-* **Auto-Reroll on Purchase:** Buying any of the 3 offers grants its `Items` to `Inventory`, deducts `Price` from Gold, and immediately **rerolls all 3 slots**.
-* **Exponential Manual Reroll:** A dedicated reroll button lets the player refresh the 3 slots manually at an **exponentially scaling Gold cost** (e.g., `BaseCost * 2^RerollCount`) that persists across the **entire level** without resetting on purchase.
+* **Gold Currency:** Player Gold is tracked centrally on `BP_FirstPersonCharacter` and displayed in the top corner of both `WBP_InventoryGrid` and `WBP_Shop`.
+* **3-Slot Pack Offers:** `WBP_Shop` presents **3 unique offers** (no duplicates) drawn from `DT_MerchantTrades` on the right side of the screen. Pack prices are computed dynamically as `Sum(UnitPrice * Quantity)` from `Data_Inventory`.
+* **Auto-Reroll on Purchase:** Buying any of the 3 offers grants its `Items` to `Inventory` (dropping overflow via `BP_GrabItem`), deducts the computed price from `Gold`, and immediately **rerolls all 3 slots**.
+* **Capped Exponential Manual Reroll:** A dedicated reroll button lets the player refresh the 3 slots manually at `min(5 * 2^n, cheapest pack price in DT_MerchantTrades)`, where `n` persists across the **entire contract** without resetting on purchase.
 * **Closing `WBP_Shop`:** Can be closed via the UI close button (`X`), pressing `Esc`, or walking out of the merchant's interaction zone.
-* **Future Expansion:** A second specialized **barter merchant** (resource-for-resource trading) is planned for later phases.
+* **Future Expansion:** A second specialized **barter merchant** (resource-for-resource trading) is planned outside the minimum scope.
 
 ---
 
 ## 5. Construction, Build Zone & Structural Physics
 
-* **Dedicated Build Zone:** Placement is restricted to a designated build zone volume in each level; attempting to place outside shows the red ghost material (`M_Ghost_Preview_Red`) and prevents placement.
+* **Dedicated Build Zone:** Placement is restricted to a fixed `3 × 3` 4 m stone platform (`12 × 12 m`, `2 m` grid) in the castle courtyard; attempting to place outside shows `M_Ghost_Preview_Red` and blocks placement.
 * **Resource Cost & Refund:**
-  * Placing a piece checks `Inventory` for the required resources in `DT_BuildItems` and deducts them.
-  * Manually dismantling a piece refunds its resource cost.
+  * Placing a piece checks `Inventory` for `ResourceCost` in `DT_BuildItems` and deducts it.
+  * Manually dismantling a piece (`WBP_DestroyProgress`) refunds **100%** of its materials.
 * **Structural Integrity (Valheim-inspired):**
-  * Each piece has a material-dependent structural support limit (`Wood < Stone < Iron`, etc.) and transmits load to connected supports via `BPC_SnapPoint`.
-  * **Ghost Preview Stability Feedback:** `BP_BuildPreview` color indicates placement validity and structural stability (green → yellow/orange near limit → red when out of zone).
-  * **Overload Failure:** Placing a piece that exceeds the supported load causes it to break immediately (`BP_FracturedBuild`), refunding **50%** of its resource cost.
+  * Each piece has a material-dependent `StabilityCost` (weight) and `SupportPoints` / `AnchorStabilityPoints` (`Straw < Wood < Stone < Iron`) and propagates weight down through `BPC_SnapPoint` connections.
+  * **Binary Ghost Preview:** `BP_BuildPreview` uses **only Green (valid) and Red (blocked)** — no intermediate orange state.
+  * **Chain Collapse:** Removing a support triggers chain fractures (`BP_FracturedBuild`) on unsupported pieces (tracking visited pieces to prevent loops), refunding `Ceil(Quantity * 0.5)` of their materials.
 
 ---
 
 ## 6. Contracts, Validation & Scoring (1–3 Stars)
 
-* **Quest / Contract UI:** Displays the active noble's request (mandatory requirements, optional bonus objectives, remaining Gold).
-* **NPC Validation:** Interacting with the client NPC (or representative) evaluates all pieces inside the dedicated build zone.
-* **1–3 Star Rating:** Final score combines mandatory constraint completion, optional bonuses fulfilled, and **Gold saved**.
-* **Game Over & Restart:** If the player cannot complete the mandatory build requirements (insufficient Gold/resources), the contract ends in **Game Over**, with level restart available from the level selection menu.
+* **Single Level, 3 Contracts:** All three contracts take place in the castle courtyard (`DT_Contracts`: *Cabanon*, *Forge*, *Boutique-laboratoire*).
+* **Book (`Tab`) & HUD:** `Tab` opens the two-tab book (`WBP_InventoryGrid` + `WBP_ContractBriefing`) or `WBP_BuildMenu` while in build mode (`A`). `WBP_ContractHUD` displays objectives and remaining Gold.
+* **Criteria-Based 3 Stars:**
+  * **★1:** All mandatory requirements validated in the build zone.
+  * **★2:** All optional bonus objectives fulfilled.
+  * **★3:** Remaining Gold exceeds the contract threshold (`SeuilOr`).
+* **Game Over & Restart:** Triggered only upon delivery confirmation (`WBP_ConfirmDelivery`) if any mandatory requirement is missing (0 stars, return to `WBP_ContractSelect`).
+* **Save System (`USaveGame`):** Auto-saves at contract end and menu return, plus manual save from `WBP_PauseMenu`.
 
 ---
 
 ## 7. Roadmap & To-Do List
 
+See [`docs/GDD.md`](docs/GDD.md) (section 2) and [`docs/adr/README.md`](docs/adr/README.md) for the full 9-week plan and live task handoff status.
+
 - [x] **Phase 1 — Core Inventory & Interaction:** `BP_FirstPersonCharacter`, `BPI_Interactable`, `Data_Inventory`, `S_InventorySlot`, `WBP_InventoryGrid` / `WBP_InventorySlot`, `BP_GrabItem`.
 - [x] **Phase 2 — Modular Snapping & Destruction:** `BP_BuildBase`, `BPC_SnapPoint`, `BP_BuildPreview`, `BP_FracturedBuild`, `WBP_BuildMenu`, `DT_BuildItems`, `WBP_DestroyProgress`.
-- [ ] **Phase 3 — Economy & Merchant Shop (`WBP_Shop`):**
-  - Finalize `F_MerchantTrade` (`Label`, `Price`, `Items: Array<S_InventorySlot>`) & populate `DT_MerchantTrades`.
-  - Add `Gold` variable to `BP_FirstPersonCharacter` and display Gold in a top corner of `WBP_InventoryGrid` and `WBP_Shop`.
-  - Implement 3-slot random draw, purchase -> auto-reroll all 3 slots, exponential level-wide manual reroll button, and close via `X` / `Esc` / leaving merchant zone.
-  - Add new resources (`Iron`, `Straw/Thatch`, etc.) with sprites and meshes from `Assets.blend`.
-- [ ] **Phase 4 — Build Costs, Zone & Valheim Physics:**
-  - Add resource costs & manual dismantle refunds to `F_BuildItem` / `DT_BuildItems`.
-  - Enforce dedicated build zone placement restriction.
-  - Implement material load capacity, stability color feedback on `BP_BuildPreview`, and overload fracture with 50% refund.
-- [ ] **Phase 5 — Contracts, Quest UI, Scoring & Levels:**
-  - Create Quest/Contract UI widget and Client NPC validation actor.
-  - Implement 1–3 star scoring formula, Game Over state, and level selection / restart menu.
+- [ ] **Phase 3 — Economy, Shop & Menus (Weeks 1–2):**
+  - Add `UnitPrice` to `S_ItemData` / `Data_Inventory`, finalize `F_MerchantTrade` (`Label`, `Items`) & populate `DT_MerchantTrades`.
+  - Implement `WBP_Shop` logic (calculated prices, 3 unique slots, auto-reroll, capped exponential reroll, close via `X` / `Esc` / exit zone), `WBP_MainMenu`, and `WBP_PauseMenu`.
+- [ ] **Phase 4 — Platform, Preview & Stability (Weeks 3–4):**
+  - Enforce `3 × 3` stone platform, binary Green/Red preview, mouse-wheel rotation, `100%` dismantle refund, point-based stability + `Ceil(Qty * 0.5)` chain collapse, and world overflow drop.
+- [ ] **Phase 5 — Contracts, Book UI, Save & Polish (Weeks 5–9):**
+  - Build `WBP_ContractHUD`, two-tab Book (`Tab`), `WBP_ConfirmDelivery`, `BP_Client`, `DT_Contracts`, `WBP_ContractSelect`, `USaveGame`, castle kit export, and audio/balancing.
