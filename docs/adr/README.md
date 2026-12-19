@@ -104,6 +104,12 @@ Il permet à n'importe quelle IA (**Antigravity, Claude, Gemini**) de reprendre 
   - `WBP_Shop` : ajout des fonctions stubs `GetMinPackPrice`, `GetCurrentRerollCost` et `TryBuyOffer` (les nœuds K2 et les cases `Is Variable` ne sont pas scriptables en Python UE 5.7).
 - **Prochaine étape** : appliquer les corrections manuelles guidées dans `WBP_Shop`, `BP_Merchant` et `BP_FirstPersonCharacter.AddItemToInventory`, puis tester les 6 cas de validation de l'ADR-0002.
 
+**Mise à jour 2026-12-19 (soir, Claude) - fin de session**
+- `WBP_Shop` : `RollOffers`, `RefreshOffer`, `RefreshUI` (or, noms, prix) et `Event Construct` (cache de `PlayerCharacter` typé `BP_FirstPersonCharacter`, tirage seulement si `CurrentOffers` vide) sont en place et compilent sans erreur. À tester en jeu : 3 packs différents, mêmes packs après fermeture/réouverture.
+- **Non fait** : clics `Btn_Option1..3` et `Btn_Reroll`, `TryBuyOffer`, `GetMinPackPrice` et `GetCurrentRerollCost` (stubs vides ; ne pas les mettre en `Pure`, ils contiennent une boucle), `Txt_RerollCost`, `OnKeyDown` (Échap), `AddItemToInventory` dans `BP_FirstPersonCharacter` (stub vide, à reprendre de « Grab Item » avec drop du surplus), `Txt_ItemName` (contenu des packs), `BP_Merchant` (`IsValid` sur `ShopWidget` + fermeture à la sortie de zone, fichier non sauvegardé depuis le 2026-12-18).
+- Reroll (rappel) : coût = `min(5 × 2^ShopRerollCount, GetMinPackPrice)`, soit 5, 10, 20 puis 20 ; l'achat ne remet pas `ShopRerollCount` à zéro.
+- Release : l'utilisateur prépare un build GitHub (Package Project Windows, archive zip, release avec tag). Les builds ne doivent pas être commités dans le dépôt.
+
 ### Prochaines tâches recommandées (Semaines 1–2 du GDD)
 1. Ajouter manuellement les champs dans les `UserDefinedStruct` UE (`S_ItemData.UnitPrice`, `F_MerchantTrade.Label` + `Items`, `F_BuildItem` stabilité/coût).
 2. Remplir `Data_Inventory` et `DT_MerchantTrades` avec les 6 packs provisoires (section 9 du GDD).
